@@ -125,6 +125,9 @@ h1,h2,h3{margin:0}
 .stage .led{display:flex;align-items:center;justify-content:center;gap:16px;flex-wrap:wrap;min-height:190px;font-size:clamp(22px,3vw,36px)}
 .stage .led .tile{font-size:96px;width:150px;height:150px;color:var(--yellow);text-shadow:none}
 .stage .led .tile.two{font-size:70px;width:118px;height:118px}
+.led.arrive .tile{animation:pullIn 1.25s cubic-bezier(.15,.75,.25,1) both}
+.led.arrive .tile:nth-of-type(2){animation-delay:.12s}
+@keyframes pullIn{0%{transform:translateX(70vw) skewX(-18deg);opacity:0}55%{opacity:1}80%{transform:translateX(-14px) skewX(4deg)}100%{transform:none}}
 .roundBanner{color:#fff;border-radius:10px;padding:8px 14px;font-weight:900;font-size:17px;margin-top:10px;text-align:center}
 .progress{height:12px;background:#e4ebf3;border-radius:10px;overflow:hidden;margin-top:6px}
 .progress i{display:block;height:100%;background:linear-gradient(90deg,var(--blue),var(--green));border-radius:10px;transition:width .4s}
@@ -1752,6 +1755,89 @@ function linesHTML(mapId,sc){
   return `<div class="lines">${sc.per.map(p=>`<div class="ln" style="border-color:${p.line.color}"><small>${esc(p.line.name)}</small>${p.score}점 ${p.lens.length?`<small>이어진 칸: ${p.lens.join(' · ')}</small>`:''}</div>`).join('')}</div>`;
 }
 
+
+/* ===================== 지하철 소리 (Web Audio로 직접 만든 소리 + 안내 방송) ===================== */
+const SND={fx:localStorage.getItem('sm_fx')!=='0', voice:localStorage.getItem('sm_voice')!=='0', ctx:null, noise:null};
+function actx(){
+  if(!SND.ctx){ const C=window.AudioContext||window.webkitAudioContext; if(!C) return null; SND.ctx=new C(); }
+  if(SND.ctx.state==='suspended') SND.ctx.resume();
+  return SND.ctx;
+}
+document.addEventListener('pointerdown',()=>{ if(SND.fx||SND.voice) actx(); },{capture:true});
+function noiseBuf(ctx){
+  if(SND.noise) return SND.noise;
+  const b=ctx.createBuffer(1,ctx.sampleRate*2,ctx.sampleRate), d=b.getChannelData(0);
+  let last=0; for(let i=0;i<d.length;i++){ const w=Math.random()*2-1; last=(last+0.02*w)/1.02; d[i]=last*3.5; } // 갈색 노이즈(웅웅거림)
+  return SND.noise=b;
+}
+function tone(ctx,f,t,dur,{type='sine',vol=.18,attack=.01}={}){
+  const o=ctx.createOscillator(), g=ctx.createGain();
+  o.type=type; o.frequency.setValueAtTime(f,t);
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(vol,t+attack); g.gain.exponentialRampToValueAtTime(0.0008,t+dur);
+  o.connect(g).connect(ctx.destination); o.start(t); o.stop(t+dur+.05);
+}
+// 맑은 차임(실로폰 느낌): 기본음 + 배음
+function bell(ctx,f,t,dur=1.1,vol=.16){ tone(ctx,f,t,dur,{vol}); tone(ctx,f*2,t,dur*.55,{vol:vol*.35}); tone(ctx,f*3.01,t,dur*.3,{vol:vol*.12}); }
+// 열차 들어오는 소리: 웅~ 하는 바퀴 소리 + 덜컹덜컹
+function sTrain(t0,len=1.7){
+  const ctx=actx(); if(!ctx) return;
+  const src=ctx.createBufferSource(); src.buffer=noiseBuf(ctx); src.loop=true;
+  const lp=ctx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.setValueAtTime(260,t0); lp.frequency.linearRampToValueAtTime(700,t0+len*.4); lp.frequency.linearRampToValueAtTime(240,t0+len);
+  const g=ctx.createGain(); g.gain.setValueAtTime(0,t0); g.gain.linearRampToValueAtTime(.55,t0+len*.35); g.gain.linearRampToValueAtTime(.4,t0+len*.7); g.gain.linearRampToValueAtTime(0,t0+len);
+  src.connect(lp).connect(g).connect(ctx.destination); src.start(t0); src.stop(t0+len+.05);
+  // 덜컹(이음매 소리) — 점점 느려짐(감속)
+  let t=t0+.15, gap=.13;
+  for(let k=0;k<6;k++){
+    [0,gap*.55].forEach(off=>{
+      const c=ctx.createBufferSource(); c.buffer=noiseBuf(ctx);
+      const bp=ctx.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value=1500; bp.Q.value=1.2;
+      const cg=ctx.createGain(); const tt=t+off; cg.gain.setValueAtTime(0,tt); cg.gain.linearRampToValueAtTime(.5,tt+.004); cg.gain.exponentialRampToValueAtTime(.001,tt+.06);
+      c.connect(bp).connect(cg).connect(ctx.destination); c.start(tt,Math.random()); c.stop(tt+.08);
+    });
+    t+=gap*2.2; gap*=1.12;
+  }
+  // 브레이크 '끼익~'
+  tone(ctx,1900,t0+len*.72,.45,{type:'sine',vol:.025,attack:.08});
+}
+function sChime(t0){ const ctx=actx(); if(!ctx) return; [784,659,1047,880].forEach((f,i)=>bell(ctx,f,t0+i*.2,1.1,.15)); }      // 띵~동~딩~동
+function sDoor(t0){ const ctx=actx(); if(!ctx) return; for(let i=0;i<4;i++) tone(ctx,i%2?740:880,t0+i*.22,.18,{type:'square',vol:.05}); } // 문 닫힘 삐삐
+function sStar(t0){ const ctx=actx(); if(!ctx) return; [1047,1319,1568,2093,2637].forEach((f,i)=>bell(ctx,f,t0+i*.07,.6,.1)); }
+function sPick(t0){ const ctx=actx(); if(!ctx) return; [880,1175].forEach((f,i)=>bell(ctx,f,t0+i*.25,.8,.14)); }
+function sArrive(t0){ const ctx=actx(); if(!ctx) return; [523,659,784,1047,988,784,880,1047].forEach((f,i)=>bell(ctx,f,t0+i*.18,1,.14)); }
+let voiceKo=null;
+function pickVoice(){ if(!window.speechSynthesis) return; const vs=speechSynthesis.getVoices(); voiceKo=vs.find(v=>/ko[-_]KR/i.test(v.lang)&&/female|여|Heami|SunHi|Yuna|Google/i.test(v.name))||vs.find(v=>/^ko/i.test(v.lang))||null; }
+if(window.speechSynthesis){ pickVoice(); speechSynthesis.onvoiceschanged=pickVoice; }
+function speak(text,delayMs=0){
+  if(!SND.voice||!window.speechSynthesis) return;
+  setTimeout(()=>{ try{ speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(text); u.lang='ko-KR'; if(voiceKo) u.voice=voiceKo; u.rate=1.02; u.pitch=1.05; speechSynthesis.speak(u); }catch(e){} },delayMs);
+}
+// 타일이 나올 때 한 번에: 열차 소리 → 차임 → 안내 방송
+function announceTile(t,last){
+  const ctx=(SND.fx||SND.voice)?actx():null; const now=ctx?ctx.currentTime+.05:0;
+  if(!t) return;
+  if(SND.fx&&ctx){
+    sTrain(now);
+    if(t.k==='n') sChime(now+1.25);
+    else if(t.k==='s') sStar(now+1.25);
+    else if(t.k==='c') sPick(now+1.25);
+    else if(t.k==='r') sDoor(now+1.2);
+  }
+  const d=SND.fx?2050:0;
+  const lastTxt=last?' 이번이 마지막 역입니다.':'';
+  if(t.k==='n') speak(`이번 역은, ${t.v}번 역입니다.${lastTxt}`,d);
+  else if(t.k==='s') speak(`별 타일입니다. 원하는 빈칸에 별을 그려 주세요.${lastTxt}`,d);
+  else if(t.k==='c') speak(`${t.op.map(v=>v==='*'?'별':v+'번').join(', ')} 중에서 하나를 골라 적어 주세요.${lastTxt}`,d);
+  else if(t.k==='r') speak(`타일 두 개를 버립니다. 이번 역은 정차하지 않습니다.`,d);
+}
+function announceSetup(){ if(SND.fx){ const c=actx(); if(c) sChime(c.currentTime+.05); } speak('출발 전에, 원하는 두 칸에 별을 그려 주세요.',SND.fx?900:0); }
+function announceEnd(){ if(SND.fx){ const c=actx(); if(c) sArrive(c.currentTime+.05); } speak('이 열차의 종착역입니다. 내리실 때 점수를 확인해 주세요.',SND.fx?1500:0); }
+function soundBtns(){ return `<button class="btn ghost sm" id="sndFx" title="효과음">${SND.fx?'🔊':'🔇'} 효과음</button><button class="btn ghost sm" id="sndVoice" title="안내 방송">${SND.voice?'🗣':'🤐'} 안내 방송</button>`; }
+function bindSoundBtns(){
+  const f=$('#sndFx'), v=$('#sndVoice');
+  if(f) f.onclick=()=>{ SND.fx=!SND.fx; localStorage.setItem('sm_fx',SND.fx?'1':'0'); f.innerHTML=`${SND.fx?'🔊':'🔇'} 효과음`; if(SND.fx){ const c=actx(); if(c) sChime(c.currentTime+.05);} };
+  if(v) v.onclick=()=>{ SND.voice=!SND.voice; localStorage.setItem('sm_voice',SND.voice?'1':'0'); v.innerHTML=`${SND.voice?'🗣':'🤐'} 안내 방송`; if(SND.voice) speak('안내 방송을 켰습니다.'); else window.speechSynthesis&&speechSynthesis.cancel(); };
+}
+
 /* ===================== Firebase ===================== */
 let db=null;
 function getCfg(){
@@ -1927,7 +2013,7 @@ async function hostStart(){
   Object.assign(st,patch); H.bag=bag; H.schedKey=null;
   for(const p of Object.values(H.players)){ if(p&&p.name){p.board=null;p.done=null;p.status='play';} }
   await rRef(H.code).update(u);
-  if(!m.preStars) await hostNext(); else hostDraw();
+  if(!m.preStars) await hostNext(); else { announceSetup(); hostDraw(); }
 }
 async function hostNext(){
   if(H.busy) return; H.busy=true;
@@ -1944,6 +2030,7 @@ async function hostNext(){
     Object.assign(st,patch);
     const u={}; for(const k in patch) u['state/'+k]=patch[k]; u.bag=bag.length?bag:null;
     await rRef(H.code).update(u);
+    announceTile(t,placeNo>=m.place&&t.k!=='r');
     hostDraw();
   }catch(e){ console.error(e); toast('오류: '+e.message); }
   finally{ H.busy=false; }
@@ -1957,6 +2044,7 @@ function hostResults(){
 async function hostEnd(){
   const res=hostResults();
   await hostSet({phase:'end',results:res,tile:null});
+  announceEnd();
   hostDraw();
 }
 async function hostBackToLobby(){
@@ -2000,6 +2088,7 @@ function hostTop(extra=''){
   <span class="code">방 번호 <b>${H.code}</b></span>
   ${H.state.phase!=='lobby'?`<span class="tag" style="background:${m.theme};font-size:14px;padding:4px 10px">${m.id} · ${m.kind}</span>`:''}
   <span class="sp"></span>${extra}
+  ${H.state.phase!=='lobby'?soundBtns():''}
   <button class="btn ghost sm" id="hQrTop">📱 QR</button>
   <button class="btn ghost sm" id="hRule">규칙</button>
   <button class="btn ghost sm" id="hHome">처음으로</button></div>`;
@@ -2007,6 +2096,7 @@ function hostTop(extra=''){
 function bindTop(){
   $('#hRule').onclick=rulesModal;
   $('#hQrTop').onclick=qrBigModal;
+  bindSoundBtns();
   $('#hHome').onclick=async()=>{ if(await confirmBox('처음 화면으로 갈까요?<br><small class="muted">방은 남아 있어서 \'돌아가기\'로 다시 올 수 있어요.</small>','이동')) goHome(); };
 }
 function hostDraw(){
@@ -2073,7 +2163,7 @@ function hostPlay(){
     <button class="btn ghost sm" id="hSet">⚙ 설정</button><button class="btn red sm" id="hEnd">게임 끝내기</button>`)+`
   <div class="wrap"><div class="grid2 stage">
    <div>
-    <div class="led">${ledInner}</div>
+    <div class="led ${H.animTurn!==st.turn?'arrive':''}">${ledInner}</div>
     ${m.rounds&&st.phase==='play'?`<div class="roundBanner" style="background:${m.rounds[rI].color}">${m.rounds[rI].label}${rI===0?` · ${st.placeNo}/${m.rounds[0].n}`:` · ${st.placeNo-m.rounds[0].n}/${m.rounds[1].n}`}</div>`:''}
     <div class="card" style="margin-top:12px">
       <div class="row" style="justify-content:space-between"><b>${st.phase==='setup'?'★ 준비 단계':`${st.placeNo} / ${m.place} 번째 타일`}</b><span class="muted">주머니 ${H.bag.length}개 남음 ${st.settings.timer>0&&st.phase==='play'?'<b id="hTimer" style="color:var(--pink);margin-left:6px"></b>':''}</span></div>
@@ -2095,6 +2185,7 @@ function hostPlay(){
      <div class="muted" style="font-size:12px;margin-top:6px">이름을 누르면 그 학생의 노선도를 볼 수 있어요</div>
    </div>
   </div></div>`;
+  H.animTurn=st.turn;
   if(prevScroll&&$('.rank')) $('.rank').scrollTop=prevScroll;
   bindTop();
   $('#sAuto').onchange=e=>{H.state.settings.auto=e.target.checked;H.schedKey=null;hostSet({settings:{...H.state.settings}});};
@@ -2315,21 +2406,22 @@ function boardStart(){
   L.phase='pick'; boardDraw();
 }
 function boardSave(){ const {undo,...rest}=L; localStorage.setItem('sm_board',JSON.stringify(rest)); }
-function boardNew(mapId){ Object.assign(L,{map:mapId,bag:makeBag(),hist:[],placeNo:0,phase:MAPS[mapId].preStars?'setup':'play',tile:null,undo:[]}); if(L.phase==='play') boardNext(); else { boardSave(); boardDraw(); } }
+function boardNew(mapId){ Object.assign(L,{map:mapId,bag:makeBag(),hist:[],placeNo:0,phase:MAPS[mapId].preStars?'setup':'play',tile:null,undo:[]}); if(L.phase==='play') boardNext(); else { announceSetup(); boardSave(); boardDraw(); } }
 function boardNext(){
   const m=MAPS[L.map];
-  if(L.placeNo>=m.place&&L.tile){ L.undo.push(JSON.stringify({bag:L.bag,hist:L.hist,placeNo:L.placeNo,phase:L.phase,tile:L.tile})); L.phase='end'; boardSave(); return boardDraw(); }
+  if(L.placeNo>=m.place&&L.tile){ L.undo.push(JSON.stringify({bag:L.bag,hist:L.hist,placeNo:L.placeNo,phase:L.phase,tile:L.tile})); L.phase='end'; announceEnd(); boardSave(); return boardDraw(); }
   if(!L.bag.length){ L.phase='end'; boardSave(); return boardDraw(); }
   L.undo.push(JSON.stringify({bag:L.bag,hist:L.hist,placeNo:L.placeNo,phase:L.phase,tile:L.tile}));
   const bag=L.bag.slice(); const t=drawTile(bag);
   L.bag=bag; L.tile=t; L.hist=L.hist.concat([t]); L.phase='play'; if(t.k!=='r') L.placeNo++;
+  L.anim=true; announceTile(t,L.placeNo>=m.place&&t.k!=='r');
   boardSave(); boardDraw();
 }
 function boardUndo(){ const u=L.undo.pop(); if(!u) return toast('되돌릴 게 없어요'); Object.assign(L,JSON.parse(u)); boardSave(); boardDraw(); }
 function boardDraw(){
   const top=`<div class="topbar"><div class="logo sm"><span class="n">30</span><div><b>스트림스</b><small>메트로</small></div></div><b>전자칠판 모드</b>
     ${L.phase!=='pick'?`<span class="tag" style="background:${MAPS[L.map].theme};font-size:14px;padding:4px 10px">${L.map} · ${MAPS[L.map].kind}</span>`:''}
-    <span class="sp"></span><button class="btn ghost sm" id="bFull">전체 화면</button><button class="btn ghost sm" id="bRule">규칙</button>
+    <span class="sp"></span>${L.phase!=='pick'?soundBtns():''}<button class="btn ghost sm" id="bFull">전체 화면</button><button class="btn ghost sm" id="bRule">규칙</button>
     ${L.phase!=='pick'?'<button class="btn ghost sm" id="bNew">노선 다시 고르기</button>':''}<button class="btn ghost sm" id="bHome">처음으로</button></div>`;
   if(L.phase==='pick'){
     app.innerHTML=top+`<div class="wrap"><div class="card"><h2 style="margin-bottom:6px">노선도를 고르세요</h2><p class="muted">학생들은 인쇄한 활동지에 숫자를 적어요. 화면에서는 타일만 뽑아요.</p>
@@ -2348,7 +2440,7 @@ function boardDraw(){
     const rI=roundIdx(m,L.placeNo);
     const last=L.phase==='play'&&L.placeNo>=m.place;
     app.innerHTML=top+`<div class="wrap"><div class="board">
-     <div><div class="led">${led}</div>
+     <div><div class="led ${L.anim?'arrive':''}">${led}</div>
       ${m.rounds&&L.phase==='play'?`<div class="roundBanner" style="background:${m.rounds[rI].color};font-size:22px">${m.rounds[rI].label}</div>`:''}
       <div class="card" style="margin-top:12px">
        <div class="row" style="justify-content:space-between;font-size:18px"><b>${L.phase==='setup'?'★ 준비':`${L.placeNo} / ${m.place} 번째 타일`}</b><span class="muted">주머니 ${L.bag.length}개</span></div>
@@ -2368,6 +2460,7 @@ function boardDraw(){
   }
   $('#bFull').onclick=()=>{ document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen?.(); };
   $('#bRule').onclick=rulesModal;
+  bindSoundBtns(); L.anim=false;
   $('#bHome').onclick=goHome;
 }
 document.addEventListener('keydown',e=>{
