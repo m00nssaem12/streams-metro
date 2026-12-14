@@ -1811,6 +1811,8 @@ function speak(text,delayMs=0){
   if(!SND.voice||!window.speechSynthesis) return;
   setTimeout(()=>{ try{ speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(text); u.lang='ko-KR'; if(voiceKo) u.voice=voiceKo; u.rate=1.02; u.pitch=1.05; speechSynthesis.speak(u); }catch(e){} },delayMs);
 }
+// 숫자를 한자어로 읽기 (17 → 십칠) — TTS가 '열일곱'으로 읽지 않도록
+function sino(n){ const d=['','일','이','삼','사','오','육','칠','팔','구']; n=+n; if(n<=0) return '영'; const t=Math.floor(n/10), o=n%10; return (t?(t>1?d[t]:'')+'십':'')+d[o]; }
 // 타일이 나올 때 한 번에: 열차 소리 → 차임 → 안내 방송
 function announceTile(t,last){
   const ctx=(SND.fx||SND.voice)?actx():null; const now=ctx?ctx.currentTime+.05:0;
@@ -1824,9 +1826,9 @@ function announceTile(t,last){
   }
   const d=SND.fx?2050:0;
   const lastTxt=last?' 이번이 마지막 역입니다.':'';
-  if(t.k==='n') speak(`이번 역은, ${t.v}번 역입니다.${lastTxt}`,d);
+  if(t.k==='n') speak(`이번 역은, ${sino(t.v)}번 역입니다.${lastTxt}`,d);
   else if(t.k==='s') speak(`별 타일입니다. 원하는 빈칸에 별을 그려 주세요.${lastTxt}`,d);
-  else if(t.k==='c') speak(`${t.op.map(v=>v==='*'?'별':v+'번').join(', ')} 중에서 하나를 골라 적어 주세요.${lastTxt}`,d);
+  else if(t.k==='c') speak(`${t.op.map(v=>v==='*'?'별':sino(v)+'번').join(', ')} 중에서 하나를 골라 적어 주세요.${lastTxt}`,d);
   else if(t.k==='r') speak(`타일 두 개를 버립니다. 이번 역은 정차하지 않습니다.`,d);
 }
 function announceSetup(){ if(SND.fx){ const c=actx(); if(c) sChime(c.currentTime+.05); } speak('출발 전에, 원하는 두 칸에 별을 그려 주세요.',SND.fx?900:0); }
